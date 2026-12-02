@@ -20,10 +20,14 @@ SESSION_UID = 2
 
 
 class FakeRedis:
-    """In-memory stand-in for the redis client, glob patterns via fnmatch."""
+    """In-memory stand-in for the redis client, glob patterns via fnmatch.
+
+    Like the real client, it returns the keys as bytes.
+    """
 
     def __init__(self):
         self.data = {}
+        self.scans = 0
 
     def set(self, key, value):
         self.data[key] = value
@@ -36,12 +40,17 @@ class FakeRedis:
         return self.data.get(key)
 
     def delete(self, *keys):
-        return sum(self.data.pop(key, None) is not None for key in keys)
+        return sum(
+            self.data.pop(key.decode() if isinstance(key, bytes) else key, None)
+            is not None
+            for key in keys
+        )
 
     def keys(self, pattern="*"):
-        return [key for key in self.data if fnmatchcase(key, pattern)]
+        return [key.encode() for key in self.data if fnmatchcase(key, pattern)]
 
-    def scan_iter(self, match=None):
+    def scan_iter(self, match=None, count=None):
+        self.scans += 1
         yield from self.keys(match or "*")
 
 
@@ -158,6 +167,53 @@ class TestRedisSessionStore(BaseCase):
                 f"[{device_identifier(session)[0]}]{device_identifier(session)[1:-3]}",
             ]
         )
+        self.assertEqual(set(self.redis.data), {self.store.build_key(session.sid)})
+
+    def test_identifier_methods_walk_the_keys_once(self):
+        """Checking or revoking many devices walks the session keys once.
+
+        Scenario:
+            1. Save three sessions in the store.
+            2. Ask which of fifty devices have lost their session.
+            3. Revoke twenty devices.
+            4. Revoke devices with malformed identifiers only.
+        Expected:
+            - Checking the devices walks the keys of redis once.
+            - Revoking them walks the keys once more.
+            - Malformed identifiers alone do not walk the keys at all.
+        """
+        sessions = [self._saved_session() for __ in range(3)]
+        identifiers = [device_identifier(session) for session in sessions] + [
+            self.store.generate_key()[:STORED_SESSION_BYTES] for __ in range(47)
+        ]
+        self.store.get_missing_session_identifiers(identifiers)
+        self.assertEqual(self.redis.scans, 1)
+        self.store.delete_from_identifiers(identifiers[:20])
+        self.assertEqual(self.redis.scans, 2)
+        self.assertFalse(self.redis.data)
+        self.store.delete_from_identifiers(["*", FILESYSTEM_IDENTIFIER[:-1]])
+        self.assertEqual(self.redis.scans, 2)
+
+    def test_store_without_prefix_ignores_other_prefixes(self):
+        """A store without prefix never touches the sessions of other stores.
+
+        Scenario:
+            1. Save a session in a store with a prefix.
+            2. With a store without prefix in the same redis, whose keys are
+               a prefix of the other ones, check and revoke that device.
+        Expected:
+            - The store without prefix reports the device as missing.
+            - The session of the store with a prefix is kept.
+        """
+        session = self._saved_session()
+        unprefixed_store = RedisSessionStore(redis=self.redis)
+        self.assertEqual(
+            unprefixed_store.get_missing_session_identifiers(
+                [device_identifier(session)]
+            ),
+            {device_identifier(session)},
+        )
+        unprefixed_store.delete_from_identifiers([device_identifier(session)])
         self.assertEqual(set(self.redis.data), {self.store.build_key(session.sid)})
 
 
