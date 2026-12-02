@@ -1,12 +1,16 @@
 # Copyright 2026 Camptocamp SA (https://www.camptocamp.com).
 # License AGPL-3.0 or later (https://www.gnu.org/licenses/agpl).
 
+import importlib
+import os
 from datetime import datetime, timedelta
+from unittest.mock import patch
 
 from odoo.http import SESSION_DELETION_TIMER, Session
 from odoo.tests import freeze_time
 
 from odoo.addons.base.tests.common import BaseCommon
+from odoo.addons.session_redis import http as session_redis_http
 from odoo.addons.session_redis.session import RedisSessionStore
 
 from .common import FakeRedis
@@ -107,3 +111,41 @@ class TestSessionExpiration(BaseCommon):
                 session["expiration"] = 1
                 self.store.save(session)
                 self.assertEqual(self._ttl(session), 1)
+
+    def test_invalid_custom_expiration(self):
+        """A session's own expiration that is not a number of seconds is ignored.
+
+        The session gets the expiration of the store instead, the one of the
+        logged in users or the one of the anonymous sessions.
+        """
+        for uid, expected in ((self.env.uid, EXPIRATION), (None, ANON_EXPIRATION)):
+            for value in ("1", 1.5):
+                with self.subTest(uid=uid, value=value):
+                    session = self._new_session(uid=uid)
+                    session["expiration"] = value
+                    self.store.save(session)
+                    self.assertEqual(self._ttl(session), expected)
+
+    def _reload_http(self, **environ):
+        """Read the configuration of the module again, with these variables."""
+        self.addCleanup(importlib.reload, session_redis_http)
+        with patch.dict(os.environ, environ):
+            importlib.reload(session_redis_http)
+
+    def test_configured_expirations(self):
+        """The expirations configured in the environment are numbers of seconds."""
+        self._reload_http(
+            ODOO_SESSION_REDIS_EXPIRATION="3600",
+            ODOO_SESSION_REDIS_EXPIRATION_ANONYMOUS="600",
+        )
+        self.assertEqual(session_redis_http.expiration, 3600)
+        self.assertEqual(session_redis_http.anon_expiration, 600)
+
+    def test_invalid_configured_expiration(self):
+        """An expiration configured with something else than seconds is refused."""
+        for variable in (
+            "ODOO_SESSION_REDIS_EXPIRATION",
+            "ODOO_SESSION_REDIS_EXPIRATION_ANONYMOUS",
+        ):
+            with self.subTest(variable=variable), self.assertRaises(ValueError):
+                self._reload_http(**{variable: "3h"})
