@@ -4,6 +4,8 @@
 import builtins
 import json
 import logging
+import math
+import time
 from typing import TypeAlias
 
 from odoo.http.session import (
@@ -67,23 +69,20 @@ class RedisSessionStore(SessionStore):
     def save(self, session):
         key = self.build_key(session.sid)
 
-        # If the session has a deletion_time, it is slated for rotation, and
-        # should be removed once the rotation window is over. See
-        # odoo.http.session.SESSION_DELETION_TIMER.
-        # Otherwise, allow to set a custom expiration for a session
-        # such as a very short one for monitoring requests
-        if session.uid:
-            expiration = (
-                session.get("deletion_time")
-                or session.get("expiration")
-                or self.expiration
-            )
+        if "deletion_time" in session:
+            # The session was replaced by a soft rotation (see
+            # odoo.http.session.SessionStore.rotate): deletion_time is the
+            # timestamp after which it is no longer valid, so keep it only for
+            # the time left. Redis needs a TTL of at least 1 second.
+            expiration = max(math.ceil(session["deletion_time"] - time.time()), 1)
         else:
-            expiration = (
-                session.get("deletion_time")
-                or session.get("expiration")
-                or self.anon_expiration
+            # Allow to set a custom expiration for a session such as a very
+            # short one for monitoring requests
+            expiration = session.get("expiration") or (
+                self.expiration if session.uid else self.anon_expiration
             )
+            if not (expiration and isinstance(expiration, int)):
+                expiration = DEFAULT_SESSION_TIMEOUT_ANONYMOUS
         if _logger.isEnabledFor(logging.DEBUG):
             if session.uid:
                 user_msg = f"user '{session.login}' (id: {session.uid})"
@@ -98,9 +97,6 @@ class RedisSessionStore(SessionStore):
             "utf-8"
         )
         if self.redis.set(key, data):
-            if not (expiration and isinstance(expiration, int)):
-                expiration = DEFAULT_SESSION_TIMEOUT_ANONYMOUS
-                expiration = DEFAULT_SESSION_TIMEOUT_ANONYMOUS
             return self.redis.expire(key, expiration)
 
     def delete(self, session):
