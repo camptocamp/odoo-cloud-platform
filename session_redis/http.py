@@ -38,7 +38,9 @@ prefix = os.getenv("ODOO_SESSION_REDIS_PREFIX")
 url = os.getenv("ODOO_SESSION_REDIS_URL")
 password = os.getenv("ODOO_SESSION_REDIS_PASSWORD")
 expiration = os.getenv("ODOO_SESSION_REDIS_EXPIRATION")
+expiration = int(expiration) if expiration else None
 anon_expiration = os.getenv("ODOO_SESSION_REDIS_EXPIRATION_ANONYMOUS")
+anon_expiration = int(anon_expiration) if anon_expiration else None
 # For non url connections
 ssl = os.getenv("ODOO_SESSION_REDIS_SSL", "1")
 ssl_cert_reqs = os.getenv("ODOO_SESSION_REDIS_SSL_CERT_REQS", "1")
