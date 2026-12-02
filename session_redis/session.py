@@ -7,6 +7,7 @@ import logging
 from typing import TypeAlias
 
 import odoo.http
+from odoo.tools import split_every
 from odoo.tools._vendor.sessions import SessionStore, _sha1_re
 
 from . import json_encoding
@@ -15,6 +16,11 @@ from . import json_encoding
 # odoo.http.session_gc()
 DEFAULT_SESSION_TIMEOUT = 60 * 60 * 24 * 7  # 7 days in seconds
 DEFAULT_SESSION_TIMEOUT_ANONYMOUS = 60 * 60 * 3  # 3 hours in seconds
+# length of the session identifiers stored by res.device.log
+# (odoo.http.STORED_SESSION_BYTES since 19.0)
+SESSION_IDENTIFIER_LENGTH = 42
+# number of keys walked by redis per SCAN round trip, and of keys per DEL
+SCAN_COUNT = 5000
 
 _logger = logging.getLogger(__name__)
 
@@ -139,14 +145,12 @@ class RedisSessionStore(SessionStore):
         figure out what needs to be revoked
         (see odoo.addons.base.models.res_device.ResDeviceLog.__update_revoked).
         """
-        identifiers = set(identifiers)
-        not_found = set()
-        for partial_sid in identifiers:
-            key = f"{self.prefix}{partial_sid}*"
-            match = self.redis.keys(pattern=key)
-            if not match:
-                not_found.add(partial_sid)
-        return not_found
+        # Walk the keys once, whatever the number of identifiers: KEYS (or a
+        # SCAN) per identifier walks the whole keyspace each time, which
+        # blocks a redis shared by many databases.
+        return set(identifiers) - {
+            self._session_identifier(key) for key in self._scan_session_keys()
+        }
 
     def delete_from_identifiers(self, identifiers: builtins.list[PartialSid]):
         """
@@ -156,7 +160,7 @@ class RedisSessionStore(SessionStore):
         defined on the file session store, and is used by devices when revoking
         device sessions (see odoo.addons.base.models.res_device.ResDevice._revoke).
         """
-        patterns_to_unlink = []
+        valid_identifiers = set()
         for identifier in identifiers:
             # Avoid removing a session if it does not match an identifier.
             # See this same comment in
@@ -164,9 +168,24 @@ class RedisSessionStore(SessionStore):
             if not _sha1_re.match(identifier):
                 # skip as done in odoo.http.FileSessionStore
                 continue
-            patterns_to_unlink.append(f"{self.prefix}{identifier}*")
-        keys_to_unlink = []
-        for pattern in patterns_to_unlink:
-            keys_to_unlink.extend(self.redis.scan_iter(match=pattern))
-        if keys_to_unlink:
-            self.redis.delete(*keys_to_unlink)
+            valid_identifiers.add(identifier)
+        if not valid_identifiers:
+            return
+        # Walk the keys once, and compare their identifier part: identifiers
+        # are never used to build a search pattern.
+        keys_to_unlink = [
+            key
+            for key in self._scan_session_keys()
+            if self._session_identifier(key) in valid_identifiers
+        ]
+        for keys in split_every(SCAN_COUNT, keys_to_unlink):
+            self.redis.delete(*keys)
+
+    def _scan_session_keys(self):
+        """Iterate over the keys of the sessions of this store."""
+        return self.redis.scan_iter(match=f"{self.prefix}*", count=SCAN_COUNT)
+
+    def _session_identifier(self, key):
+        """Return the identifier stored by res.device.log of a session key."""
+        sid = key.decode()[len(self.prefix) :]
+        return sid[:SESSION_IDENTIFIER_LENGTH]
