@@ -78,13 +78,12 @@ class RedisSessionStore(SessionStore):
             # the time left. Redis needs a TTL of at least 1 second.
             expiration = max(math.ceil(session["deletion_time"] - time.time()), 1)
         else:
-            # Allow to set a custom expiration for a session such as a very
-            # short one for monitoring requests
-            expiration = session.get("expiration") or (
-                self.expiration if session.uid else self.anon_expiration
-            )
+            # Allow to set a custom expiration for a session, in seconds, such
+            # as a very short one for monitoring requests. Any other value
+            # falls back to the expiration of the store.
+            expiration = session.get("expiration")
             if not (expiration and isinstance(expiration, int)):
-                expiration = DEFAULT_SESSION_TIMEOUT_ANONYMOUS
+                expiration = self.expiration if session.uid else self.anon_expiration
         if _logger.isEnabledFor(logging.DEBUG):
             if session.uid:
                 user_msg = f"user '{session.login}' (id: {session.uid})"
