@@ -2,7 +2,6 @@
 # License AGPL-3.0 or later (http://www.gnu.org/licenses/agpl.html)
 
 from datetime import timedelta
-from fnmatch import fnmatchcase
 
 from odoo import fields
 from odoo.http.session import STORED_SESSION_BYTES
@@ -12,46 +11,13 @@ from odoo.addons.base.models import res_device
 from odoo.addons.base.tests.common import BaseCommon
 from odoo.addons.session_redis.session import RedisSessionStore
 
+from .common import FakeRedis
+
 # res.device.log identifier of a session that never was in redis, e.g. kept by
 # odoo.http.FilesystemSessionStore before switching to this store
 FILESYSTEM_IDENTIFIER = "Ab-_" * 10 + "Zz"
 # user of the sessions saved by the store-only tests, which have no database
 SESSION_UID = 2
-
-
-class FakeRedis:
-    """In-memory stand-in for the redis client, glob patterns via fnmatch.
-
-    Like the real client, it returns the keys as bytes.
-    """
-
-    def __init__(self):
-        self.data = {}
-        self.scans = 0
-
-    def set(self, key, value):
-        self.data[key] = value
-        return True
-
-    def expire(self, key, seconds):
-        return key in self.data
-
-    def get(self, key):
-        return self.data.get(key)
-
-    def delete(self, *keys):
-        return sum(
-            self.data.pop(key.decode() if isinstance(key, bytes) else key, None)
-            is not None
-            for key in keys
-        )
-
-    def keys(self, pattern="*"):
-        return [key.encode() for key in self.data if fnmatchcase(key, pattern)]
-
-    def scan_iter(self, match=None, count=None):
-        self.scans += 1
-        yield from self.keys(match or "*")
 
 
 def device_identifier(session):
