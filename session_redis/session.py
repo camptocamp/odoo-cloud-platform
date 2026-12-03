@@ -4,6 +4,7 @@
 import builtins
 import json
 import logging
+import time
 from typing import TypeAlias
 
 import odoo.http
@@ -69,23 +70,7 @@ class RedisSessionStore(SessionStore):
     def save(self, session):
         key = self.build_key(session.sid)
 
-        # If the session has a deletion_time, it is slated for rotation, and
-        # should be removed once the rotation window is over. See
-        # odoo.http.SESSION_DELETION_TIMER.
-        # Otherwise, allow to set a custom expiration for a session
-        # such as a very short one for monitoring requests
-        if session.uid:
-            expiration = (
-                session.get("deletion_time")
-                or session.get("expiration")
-                or self.expiration
-            )
-        else:
-            expiration = (
-                session.get("deletion_time")
-                or session.get("expiration")
-                or self.anon_expiration
-            )
+        expiration = self.get_session_expiration(session)
         if _logger.isEnabledFor(logging.DEBUG):
             if session.uid:
                 user_msg = f"user '{session.login}' (id: {session.uid})"
@@ -104,6 +89,24 @@ class RedisSessionStore(SessionStore):
                 expiration = DEFAULT_SESSION_TIMEOUT_ANONYMOUS
                 expiration = DEFAULT_SESSION_TIMEOUT_ANONYMOUS
             return self.redis.expire(key, expiration)
+
+    def get_session_expiration(self, session):
+        """Return the number of seconds the session must be kept in redis."""
+        # If the session has a deletion_time, it is slated for rotation, and
+        # should be removed once the rotation window is over. See
+        # odoo.http.SESSION_DELETION_TIMER.
+        deletion_time = session.get("deletion_time")
+        if deletion_time:
+            # deletion_time is a timestamp, redis expects a duration
+            return max(1, int(deletion_time - time.time()))
+        # Otherwise, allow to set a custom expiration for a session
+        # such as a very short one for monitoring requests
+        expiration = session.get("expiration")
+        if expiration:
+            return expiration
+        if session.uid:
+            return self.expiration
+        return self.anon_expiration
 
     def delete(self, session):
         key = self.build_key(session.sid)
