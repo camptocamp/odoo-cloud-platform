@@ -66,22 +66,25 @@ class RedisSessionStore(SessionStore):
     def build_key(self, sid):
         return f"{self.prefix}{sid}"
 
-    def save(self, session):
-        key = self.build_key(session.sid)
-
+    def get_session_expiration(self, session):
+        """Return the number of seconds the session must be kept in redis."""
         if "deletion_time" in session:
             # The session was replaced by a soft rotation (see
             # odoo.http.session.SessionStore.rotate): deletion_time is the
             # timestamp after which it is no longer valid, so keep it only for
             # the time left. Redis needs a TTL of at least 1 second.
-            expiration = max(math.ceil(session["deletion_time"] - time.time()), 1)
-        else:
-            # Allow to set a custom expiration for a session, in seconds, such
-            # as a very short one for monitoring requests. Any other value
-            # falls back to the expiration of the store.
-            expiration = session.get("expiration")
-            if not (expiration and isinstance(expiration, int)):
-                expiration = self.expiration if session.uid else self.anon_expiration
+            return max(math.ceil(session["deletion_time"] - time.time()), 1)
+        # Allow to set a custom expiration for a session, in seconds, such as
+        # a very short one for monitoring requests. Any other value falls back
+        # to the expiration of the store.
+        expiration = session.get("expiration")
+        if expiration and isinstance(expiration, int):
+            return expiration
+        return self.expiration if session.uid else self.anon_expiration
+
+    def save(self, session):
+        key = self.build_key(session.sid)
+        expiration = self.get_session_expiration(session)
         if _logger.isEnabledFor(logging.DEBUG):
             if session.uid:
                 user_msg = f"user '{session.login}' (id: {session.uid})"
